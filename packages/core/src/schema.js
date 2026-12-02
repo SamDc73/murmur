@@ -47,6 +47,10 @@ export const VALUES = {
 	skipIntro: "skipIntro",
 	// SponsorBlock ranges are skipped throughout playback (sponsorEnd).
 	skipSponsors: "skipSponsors",
+	// Written by the server only: why episodes that want a file aren't getting
+	// one ("" while downloads run). Every app shows it, so a stalled server
+	// never looks like an app that does nothing.
+	serverProblem: "serverProblem",
 }
 
 const DEFAULT_VALUES = {
@@ -59,6 +63,7 @@ const DEFAULT_VALUES = {
 	[VALUES.playbackRate]: 1,
 	[VALUES.skipIntro]: true,
 	[VALUES.skipSponsors]: true,
+	[VALUES.serverProblem]: "",
 }
 
 export const AUDIO_FORMATS = ["m4a", "opus"]

@@ -50,7 +50,8 @@ export async function startServer({ port = 3790, token = "e2e-token", dataDir } 
 	let proc = null
 	let log = ""
 
-	async function start() {
+	/** `env` adds to the server's environment for this run only. */
+	async function start(env = {}) {
 		// Something already answering here (a run that bailed out) would be
 		// tested in our place, with its own data. Refuse instead.
 		const taken = await fetch(`${url}/api/health`).then(
@@ -69,6 +70,7 @@ export async function startServer({ port = 3790, token = "e2e-token", dataDir } 
 				DATA_DIR: dir,
 				MURMUR_PASSWORD: token,
 				PUBLIC_URL: url,
+				...env,
 			},
 			stdout: "pipe",
 			stderr: "pipe",

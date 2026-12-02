@@ -459,6 +459,40 @@ describe("the row menu", () => {
 	})
 })
 
+describe("a server that can't download", () => {
+	test("says why on the queue and on Play, and the episode starts by itself once it can", async () => {
+		peer.close()
+		await server.stop()
+		// No disk keeps this much free: every download waits for room.
+		await server.start({ KEEP_FREE_MB: "1000000000" })
+		peer = await connectPeer(server)
+		await paste(TEST_8K.url)
+		const title = "UHDTV TEST 8K VIDEO.mp4"
+		await see(page.getByText("Downloads are stuck")).waitFor({ timeout: 90_000 })
+		const banner = await see(page.getByText(/disk is full/)).textContent()
+		await row(title).click()
+		// The same words once more, in the toast Play raised.
+		await waitFor(async () => (await page.getByText(banner, { exact: true }).filter({ visible: true }).count()) >= 2, {
+			label: "Play to say why",
+		})
+		peer.close()
+		await server.stop()
+		await server.start()
+		peer = await connectPeer(server)
+		problems.length = 0 // refused connections while it was down are expected
+		await see(page.getByText("Downloads are stuck")).waitFor({ state: "detached", timeout: 30_000 })
+		const id = idOf(TEST_8K)
+		await waitFor(async () => current() === id && (await clock()) > 1, {
+			timeout: 120_000,
+			label: "it to start by itself",
+		})
+		await fromMenu(title, "Remove")
+		await waitFor(() => !peer.store.hasRow(TABLES.items, id), { label: "removed" })
+		const pause = miniPlayer().getByLabel("Pause")
+		if (await pause.count()) await pause.click()
+	})
+})
+
 describe("two browsers", () => {
 	test("share one queue: what one adds, the other shows", async () => {
 		const other = await open()

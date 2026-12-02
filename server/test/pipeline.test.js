@@ -366,6 +366,25 @@ describe("the disk", () => {
 		pipeline.stop()
 	})
 
+	test("a full disk is reported to every app, and cleared once downloads run", async () => {
+		const store = createMergeableStore("t")
+		const tools = realTmpTools()
+		let free = 0
+		tools.freeBytes = () => free
+		const pipeline = createPipeline({ store, config: { ...config, keepFree: 5, roomCheckMs: 50 }, tools, log: quiet })
+		pipeline.start()
+		store.setRow(TABLES.items, "one", {
+			...newItem({ url: "u", videoId: "dQw4w9WgXcQ", order: "a0", addedAt: 1 }),
+			resolvedAt: 1,
+			captionLang: "",
+		})
+		await until(() => store.getValue(VALUES.serverProblem) !== undefined)
+		expect(store.getValue(VALUES.serverProblem)).toContain("disk is full")
+		free = 100
+		await until(() => store.getValue(VALUES.serverProblem) === "")
+		pipeline.stop()
+	})
+
 	test("a download starts only if it fits, judged by the episode's length", async () => {
 		const store = createMergeableStore("t")
 		const tools = realTmpTools()

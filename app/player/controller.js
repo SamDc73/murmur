@@ -12,9 +12,10 @@ import {
 	VALUES,
 } from "@murmur/core"
 import TrackPlayer, { AppKilledPlaybackBehavior, Capability, Event, RepeatMode, State } from "react-native-track-player"
+import { toast } from "../lib/toast"
 import { LOCAL_KEYS } from "../store/local"
 import { picture } from "./picture"
-import { sourceFor } from "./source"
+import { sourceFor, whyNoSource } from "./source"
 
 // The bridge between the store and the track player, attached once per
 // runtime and never torn down. The player only ever holds one episode: the
@@ -31,6 +32,9 @@ const ENDED_WITHIN_S = 3
 const RESTART_AFTER_S = 5
 // A position from another device this far past ours is a handoff to catch up to.
 const REMOTE_AHEAD_S = 5
+// A play that hasn't started (or begun buffering) by then failed, whatever the
+// cause: the person is told rather than left with a button that did nothing.
+const START_WITHIN_MS = 8000
 // The two jumps, on every surface: buttons, notification, headset.
 export const SKIP_BACK_S = 15
 export const SKIP_FORWARD_S = 30
@@ -50,6 +54,7 @@ export async function attachPlayer({ store, local }) {
 		wantPlay: false,
 		lastSaved: -1,
 		skipping: false,
+		startTimer: null,
 		syncing: Promise.resolve(),
 	}
 	try {
@@ -82,7 +87,7 @@ export async function attachPlayer({ store, local }) {
 		if (Math.abs(position - ctx.lastSaved) >= PROGRESS_EVERY_S - 1) savePosition(position)
 	})
 	TrackPlayer.addEventListener(Event.PlaybackState, onState)
-	TrackPlayer.addEventListener(Event.PlaybackError, (error) => console.warn("[player] error", error))
+	TrackPlayer.addEventListener(Event.PlaybackError, (error) => fail(error))
 
 	sync()
 }
@@ -137,18 +142,24 @@ function sync() {
 	ctx.syncing = ctx.syncing.then(loadCurrent).catch((error) => console.warn("[player] sync failed", error))
 }
 
-/** The track the player should hold now, or null for nothing. */
-function wantedTrack() {
-	const { store, local } = ctx
-	const id = currentId()
-	if (!id || !store.hasRow(TABLES.items, id)) return null
-	const copies = copiesByItem(store.getTable(TABLES.copies))[id] ?? {}
-	const source = sourceFor({
-		copies,
+const copiesOf = (id) => copiesByItem(ctx.store.getTable(TABLES.copies))[id] ?? {}
+
+function sourceOf(id) {
+	const { local } = ctx
+	return sourceFor({
+		copies: copiesOf(id),
 		deviceId: local.getValue(LOCAL_KEYS.deviceId),
 		serverUrl: local.getValue(LOCAL_KEYS.serverUrl),
 		token: local.getValue(LOCAL_KEYS.token),
 	})
+}
+
+/** The track the player should hold now, or null for nothing. */
+function wantedTrack() {
+	const { store } = ctx
+	const id = currentId()
+	if (!id || !store.hasRow(TABLES.items, id)) return null
+	const source = sourceOf(id)
 	if (source === null) return null
 	const row = store.getRow(TABLES.items, id)
 	return {
@@ -202,7 +213,26 @@ async function loadCurrent() {
 
 async function startPlaying() {
 	ctx.wantPlay = false
-	await TrackPlayer.play()
+	expectStart()
+	await TrackPlayer.play().catch(fail)
+}
+
+// ---- never fail silently ----------------------------------------------------
+
+/** Playback was asked for: if it hasn't begun in a few seconds, say so. */
+function expectStart() {
+	clearTimeout(ctx.startTimer)
+	ctx.startTimer = setTimeout(() => {
+		if (!ctx.playing) fail(null)
+	}, START_WITHIN_MS)
+}
+
+/** One way out for every playback failure: the person hears about it. */
+function fail(error) {
+	clearTimeout(ctx.startTimer)
+	if (error) console.warn("[player] error", error)
+	const detail = String(error?.message ?? "").trim()
+	toast(detail ? `Couldn’t play: ${detail}` : "Playback didn’t start. Try again, or check the server.")
 }
 
 /**
@@ -288,6 +318,7 @@ export function subscribePlaying(listener) {
 
 async function onState({ state }) {
 	setPlaying(state === State.Playing || state === State.Buffering || state === State.Loading)
+	if (ctx.playing) clearTimeout(ctx.startTimer)
 	if (state === State.Ended) return finished()
 	const id = ctx.loaded?.id
 	if (!id || (state !== State.Paused && state !== State.Stopped)) return
@@ -324,8 +355,20 @@ export function requestPlay(id) {
 	// store would come too late.
 	if (ctx.loaded?.id === id) {
 		ctx.wantPlay = false
-		TrackPlayer.play()
+		expectStart()
+		TrackPlayer.play().catch(fail)
 		return
+	}
+	// Nothing to play yet: say why. It still starts by itself once a file arrives.
+	if (sourceOf(id) === null) {
+		toast(
+			whyNoSource({
+				row: ctx.store.getRow(TABLES.items, id),
+				copies: copiesOf(id),
+				serverProblem: setting(ctx.store.getValues(), VALUES.serverProblem),
+				syncState: ctx.local.getValue(LOCAL_KEYS.syncState),
+			})
+		)
 	}
 	ctx.wantPlay = true
 	if (currentId() === id) sync()
@@ -347,6 +390,7 @@ export function play() {
 }
 
 export async function pause() {
+	if (ctx) clearTimeout(ctx.startTimer)
 	if (picture()) return picture().pause()
 	await TrackPlayer.pause()
 }

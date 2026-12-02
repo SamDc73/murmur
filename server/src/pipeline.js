@@ -136,21 +136,26 @@ export function createPipeline({ store, config, tools, log = console }) {
 		// the downloaded one furthest down below it makes room.
 		const downloads = work.filter((job) => job.kind === "download")
 		const next = downloads[0]
-		if (next && tools.freeBytes() - sizeOf(items[next.id], next.mediaKind) < config.keepFree) {
+		const free = next ? tools.freeBytes() : 0
+		if (next && free - sizeOf(items[next.id], next.mediaKind) < config.keepFree) {
 			work = work.filter((job) => job.kind !== "download")
 			const nearest = ordered.findIndex(([id]) => id === downloads[0].id)
 			const furthest = ordered.findLast(
 				([id], at) => at > nearest && !inflight.has(id) && copies[copyId(id, DEVICE_SERVER)]?.state === COPY_STATE.ready
 			)
 			if (furthest) work.push({ kind: "drop", id: furthest[0] })
-			work.push({ kind: "wait" })
+			work.push({
+				kind: "wait",
+				reason: `The server’s disk is full: ${megabytes(free)} free, and it keeps ${megabytes(config.keepFree)} free. Free up space or give it a bigger disk.`,
+			})
 		}
 		return work
 	}
 
 	async function tick() {
 		cleanupRemoved()
-		for (const job of plan()) {
+		const jobs = plan()
+		for (const job of jobs) {
 			const shortJobs = running.probe + running.transcript + running.sponsor
 			if (job.kind === "probe" && shortJobs < config.probeConcurrency) start(job, probeItem)
 			else if (job.kind === "transcript" && shortJobs < config.probeConcurrency) start(job, transcriptItem)
@@ -163,6 +168,24 @@ export function createPipeline({ store, config, tools, log = console }) {
 				roomTimer = setTimeout(schedule, config.roomCheckMs ?? ROOM_CHECK_MS)
 			}
 		}
+		// Whatever the cause, known or not: episodes want a file and nothing is
+		// fetching one. Say so, where every app shows it.
+		// (Short of disk, the plan holds a wait in place of the downloads.)
+		const wanted = jobs.some((job) => job.kind === "download" || job.kind === "wait")
+		const reason = jobs.find((job) => job.kind === "wait")?.reason
+		const stalled = wanted && running.download === 0
+		report(
+			stalled
+				? reason || "Episodes are waiting to download, but nothing is downloading. The server’s log says why."
+				: ""
+		)
+	}
+
+	function report(problem) {
+		if ((store.getValue(VALUES.serverProblem) ?? "") === problem) return
+		store.setValue(VALUES.serverProblem, problem)
+		if (problem) log.warn(`[pipeline] stalled: ${problem}`)
+		else log.info("[pipeline] downloading again")
 	}
 
 	// Metadata lookups run beside their item's download, so they have their own keys.
@@ -462,6 +485,10 @@ export function createPipeline({ store, config, tools, log = console }) {
 			return { ...running, inflight: [...inflight] }
 		},
 	}
+}
+
+function megabytes(bytes) {
+	return `${Math.round(bytes / 1_000_000)} MB`
 }
 
 // What a download will take, before it starts, from the episode's length:
